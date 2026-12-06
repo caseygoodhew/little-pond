@@ -1894,6 +1894,7 @@ html&gt;body{padding:0}&lt;/style&gt;
     &lt;h2&gt;Little pond&lt;/h2&gt;
     &lt;span class=&quot;text-small text-muted&quot;&gt;Find food · flock · survive&lt;/span&gt;
   &lt;/div&gt;
+  &lt;p class=&quot;pond-origin&quot;&gt;Little Pond began with a question to an AI: “If I gave you 10 minutes to do whatever you wanted, what would you do?” It chose to build a tiny ecosystem and explore how three simple rules—find food, stay together, and avoid danger—could produce unexpected behaviour. This is the result: a small experiment made for curiosity and play.&lt;/p&gt;
   &lt;div class=&quot;pond-stage&quot;&gt;
     &lt;canvas aria-label=&quot;Pond simulation: swimmers seek food, flock, and flee hunters. Well-fed adults lay hollow eggs. Hungry swimmers fade, leaving dormant eggs that hatch when food returns.&quot; role=&quot;img&quot;&gt;&lt;/canvas&gt;
   &lt;/div&gt;
@@ -1925,6 +1926,7 @@ html&gt;body{padding:0}&lt;/style&gt;
   #little-pond { display:grid; gap:calc(var(--font-size-base) * 1); }
   #little-pond .pond-heading { display:grid; gap:calc(var(--font-size-base) * .25); padding-right:90px; }
   #little-pond .pond-stage { width:100%; min-width:0; }
+  #little-pond .pond-origin { max-width:72ch; }
   #little-pond canvas { display:block; width:100%; height:360px; touch-action:pan-y; }
   #little-pond .pond-key { display:inline-block; width:14px; text-align:center; font-weight:500; }
   #little-pond .swimmer-key { color:var(--viz-series-1); }
