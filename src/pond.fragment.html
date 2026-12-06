@@ -1,0 +1,301 @@
+<div id="little-pond">
+  <div class="pond-heading">
+    <h2>Little pond</h2>
+    <span class="text-small text-muted">Find food · flock · survive</span>
+  </div>
+  <div class="pond-stage">
+    <canvas aria-label="Pond simulation: swimmers seek food, flock, and flee hunters. Well-fed adults lay hollow eggs. Hungry swimmers fade, leaving dormant eggs that hatch when food returns." role="img"></canvas>
+  </div>
+  <div class="viz-row pond-legend text-small">
+    <span><span class="pond-key swimmer-key">●</span> Swimmers</span>
+    <span><span class="pond-key swimmer-key">○</span> Eggs</span>
+    <span><span class="pond-key food-key">·</span> Food</span>
+    <span><span class="pond-key hunter-key">◆</span> Hunters</span>
+    <span class="text-muted tabular-nums" data-stat>54 swimmers · 6 eggs</span>
+  </div>
+  <div class="viz-controls">
+    <label class="form-label" for="pond-food">Food growth <output id="pond-food-value" class="tabular-nums">100%</output>
+      <input class="form-range" id="pond-food" type="range" min="0" max="100" value="100" aria-describedby="pond-food-value">
+    </label>
+    <label class="form-label" for="pond-light">Light <output id="pond-light-value" class="tabular-nums">37%</output>
+      <input class="form-range" id="pond-light" type="range" min="0" max="100" value="37" aria-describedby="pond-light-value">
+    </label>
+    <label class="form-label" for="pond-temp">Temperature <output id="pond-temp-value" class="tabular-nums">20 °C</output>
+      <input class="form-range" id="pond-temp" type="range" min="5" max="40" value="20" aria-describedby="pond-temp-value">
+    </label>
+  </div>
+  <div class="viz-row">
+    <button type="button" class="btn btn-primary" data-feed>Drop food</button>
+    <button type="button" class="btn" data-pause>Pause</button>
+    <span class="text-small text-muted" data-note aria-live="polite">Find food · stay together · avoid danger</span>
+  </div>
+</div>
+<style>
+  #little-pond { display:grid; gap:calc(var(--font-size-base) * 1); }
+  #little-pond .pond-heading { display:grid; gap:calc(var(--font-size-base) * .25); padding-right:90px; }
+  #little-pond .pond-stage { width:100%; min-width:0; }
+  #little-pond canvas { display:block; width:100%; height:360px; touch-action:pan-y; }
+  #little-pond .pond-key { display:inline-block; width:14px; text-align:center; font-weight:500; }
+  #little-pond .swimmer-key { color:var(--viz-series-1); }
+  #little-pond .food-key { color:var(--viz-series-2); }
+  #little-pond .hunter-key { color:var(--viz-series-3); }
+  @media(max-width:440px) { #little-pond canvas { height:310px; } }
+</style>
+<script>
+(() => {
+  const root = document.getElementById('little-pond');
+  const canvas = root.querySelector('canvas');
+  const ctx = canvas.getContext('2d');
+  const stat = root.querySelector('[data-stat]');
+  const note = root.querySelector('[data-note]');
+  const pauseButton = root.querySelector('[data-pause]');
+  const reduced = window.matchMedia('(prefers-reduced-motion: reduce)');
+  const settings = {food:100, light:37, temp:20};
+  const swimmers = [], hunters = [], food = [], ripples = [], eggs = [];
+  let width = 720, height = 360, time = 0, meals = 0, births = 0, deaths = 0, lastAnnounced = 0;
+  let paused = reduced.matches, last = 0, accumulator = 0, growth = 0, lastStat = -1;
+  let colors = {};
+  const clamp = (v,lo,hi) => Math.max(lo,Math.min(hi,v));
+  const random = (a,b) => a + Math.random()*(b-a);
+  const distance = (a,b) => Math.hypot(a.x-b.x,a.y-b.y);
+  const spots = [{x:.22,y:.28},{x:.72,y:.37},{x:.46,y:.77}];
+
+  function palette() {
+    const probe = document.createElement('span');
+    root.appendChild(probe);
+    for (const [key,token] of Object.entries({bg:'--background',fg:'--foreground',muted:'--muted',line:'--border',swimmer:'--viz-series-1',food:'--viz-series-2',hunter:'--viz-series-3'})) {
+      probe.style.color = 'var('+token+', var(--foreground))';
+      colors[key] = getComputedStyle(probe).color;
+    }
+    probe.remove();
+    draw();
+  }
+  function resize() {
+    const box = canvas.getBoundingClientRect();
+    const w = Math.max(280,box.width), h = box.height || 360;
+    for (const a of [...swimmers,...hunters,...food,...ripples,...eggs]) { a.x*=w/width; a.y*=h/height; }
+    width=w; height=h;
+    const dpr = Math.min(window.devicePixelRatio || 1,2);
+    canvas.width=Math.round(w*dpr); canvas.height=Math.round(h*dpr);
+    ctx.setTransform(dpr,0,0,dpr,0,0);
+    draw();
+  }
+  function seedFood(x,y,n) {
+    for(let i=0;i<n && food.length<240;i++) {
+      food.push({x:clamp(x+random(-29,29),10,width-10),y:clamp(y+random(-29,29),10,height-10),size:random(1.6,2.8)});
+    }
+  }
+  function plant() {
+    const spot=spots[Math.floor(Math.random()*spots.length)];
+    if(Math.random()<.78) seedFood(spot.x*width,spot.y*height,1);
+    else seedFood(random(20,width-20),random(20,height-20),1);
+  }
+  function creature(x,y,juvenile=false) {
+    const angle=random(0,Math.PI*2);
+    return {x,y,vx:Math.cos(angle)*30,vy:Math.sin(angle)*30,energy:juvenile?.65:random(.35,.95),phase:random(0,Math.PI*2),fear:0,age:juvenile?0:random(12,25),starving:0,cooldown:random(4,15),eaten:0};
+  }
+  function updateControls() {
+    for(const key of ['food','light','temp']) {
+      root.querySelector('#pond-'+key).value=settings[key];
+      root.querySelector('#pond-'+key+'-value').textContent=settings[key]+(key==='temp'?' °C':'%');
+    }
+    pauseButton.textContent=paused?'Play':'Pause';
+    pauseButton.setAttribute('aria-label',paused?'Play pond simulation':'Pause pond simulation');
+  }
+  function applySaved(state) {
+    const saved=state?.modelContent;
+    if(saved?.kind!=='little-pond-v1') return;
+    for(const key of ['food','light','temp']) if(Number.isFinite(saved[key])) settings[key]=clamp(saved[key],key==='temp'?5:0,key==='temp'?40:100);
+    if(typeof state.privateContent?.paused==='boolean') paused=state.privateContent.paused;
+    updateControls(); draw();
+  }
+  function save() {
+    if(window.openai?.setWidgetState) window.openai.setWidgetState({modelContent:{kind:'little-pond-v1',...settings},privateContent:{paused}}).catch(()=>{});
+  }
+  function edgeForce(a) {
+    const margin=36;
+    return {x:Math.max(0,margin-a.x)*2.4-Math.max(0,a.x-width+margin)*2.4,
+      y:Math.max(0,margin-a.y)*2.4-Math.max(0,a.y-height+margin)*2.4};
+  }
+  function move(a,fx,fy,speed,dt) {
+    a.vx+=fx*dt; a.vy+=fy*dt;
+    const v=Math.hypot(a.vx,a.vy)||1;
+    a.vx=a.vx/v*speed; a.vy=a.vy/v*speed;
+    a.x+=a.vx*dt; a.y+=a.vy*dt;
+    if(a.x<8 || a.x>width-8) {a.x=clamp(a.x,8,width-8); a.vx*=-1;}
+    if(a.y<8 || a.y>height-8) {a.y=clamp(a.y,8,height-8); a.vy*=-1;}
+  }
+  function step(dt) {
+    time+=dt;
+    const warmth=.35+(settings.temp-5)/35*1.35;
+    const sight=40+settings.light*.9;
+    growth+=dt*(settings.food/100)*15*(.12+.88*settings.light/100);
+    while(growth>=1) { plant(); growth--; }
+    for(let i=eggs.length-1;i>=0;i--) {
+      const egg=eggs[i];
+      const nearby=food.filter(f=>distance(egg,f)<42);
+      if(nearby.length>=2) egg.incubation+=dt*warmth;
+      if(egg.incubation>=6 && nearby.length>=2 && swimmers.length<110) {
+        for(const f of nearby.slice(0,2))food.splice(food.indexOf(f),1);
+        swimmers.push(creature(egg.x,egg.y,true));eggs.splice(i,1);births++;
+        ripples.push({x:egg.x,y:egg.y,age:0,kind:'hatch'});
+      }
+    }
+    for(const h of hunters) {
+      let target=null, nearest=170;
+      for(const a of swimmers) {const d=distance(a,h); if(d<nearest){nearest=d;target=a;}}
+      const wall=edgeForce(h);
+      let fx=wall.x+Math.cos(time*.7+h.phase)*12;
+      let fy=wall.y+Math.sin(time*.55+h.phase)*12;
+      if(target) {fx+=(target.x-h.x)*.4; fy+=(target.y-h.y)*.4;}
+      move(h,fx,fy,18*warmth,dt);
+    }
+    // Each swimmer makes its decision from the same snapshot.
+    const forces=swimmers.map(a=>{
+      const wall=edgeForce(a);
+      let fx=wall.x+Math.cos(time*1.4+a.phase)*10;
+      let fy=wall.y+Math.sin(time*1.7+a.phase)*10;
+      let cx=0,cy=0,avx=0,avy=0,count=0;
+      for(const b of swimmers) {
+        if(a===b) continue;
+        const dx=b.x-a.x,dy=b.y-a.y,d=Math.hypot(dx,dy);
+        if(d<Math.min(sight,68)) {cx+=b.x;cy+=b.y;avx+=b.vx;avy+=b.vy;count++;}
+        if(d<15 && d>.01) {fx-=dx/d*(15-d)*9;fy-=dy/d*(15-d)*9;}
+      }
+      if(count) {
+        const sociability=.35+a.energy*.55;
+        fx+=(cx/count-a.x)*sociability+(avx/count-a.vx)*.55;
+        fy+=(cy/count-a.y)*sociability+(avy/count-a.vy)*.55;
+      }
+      let closest=null, near=sight;
+      for(const f of food) {const d=distance(a,f);if(d<near){near=d;closest=f;}}
+      if(closest) {
+        const urge=22+(1-a.energy)*95;
+        fx+=(closest.x-a.x)/Math.max(near,1)*urge;
+        fy+=(closest.y-a.y)/Math.max(near,1)*urge;
+      }
+      let fear=0;
+      for(const h of hunters) {
+        const dx=a.x-h.x,dy=a.y-h.y,d=Math.hypot(dx,dy);
+        if(d<82) {const f=(82-d)*4;fx+=dx/Math.max(d,1)*f;fy+=dy/Math.max(d,1)*f;fear=Math.max(fear,1-d/82);}
+      }
+      return {fx,fy,fear};
+    });
+    swimmers.forEach((a,i)=>{
+      const f=forces[i];
+      a.energy=clamp(a.energy-dt*.025*warmth,0,1);
+      a.age+=dt;a.cooldown-=dt;
+      a.starving=a.energy<.02?a.starving+dt:0;
+      a.fear=f.fear;
+      move(a,f.fx,f.fy,(23+9*a.energy+f.fear*35)*warmth,dt);
+      for(let j=food.length-1;j>=0;j--) if(distance(a,food[j])<7) {
+        food.splice(j,1);a.energy=clamp(a.energy+.3,0,1);a.starving=0;meals++;a.eaten++;
+        if(ripples.length<35) ripples.push({x:a.x,y:a.y,age:0,kind:'meal'});
+        break;
+      }
+      if(a.age>15 && a.cooldown<=0 && a.energy>.82 && a.eaten>=4 && swimmers.length+eggs.length<120) {
+        eggs.push({x:a.x,y:a.y,incubation:0});a.energy-=.38;a.cooldown=25;a.eaten=0;
+      }
+    });
+    for(let i=swimmers.length-1;i>=0;i--) {
+      const a=swimmers[i];
+      if(a.starving>12) {
+        swimmers.splice(i,1);deaths++;
+        eggs.push({x:a.x,y:a.y,incubation:0});
+        if(ripples.length<35)ripples.push({x:a.x,y:a.y,age:0,kind:'fade'});
+      }
+    }
+    for(let i=ripples.length-1;i>=0;i--) {ripples[i].age+=dt;if(ripples[i].age>1.4)ripples.splice(i,1);}
+  }
+  function draw() {
+    if(!colors.bg) return;
+    ctx.clearRect(0,0,width,height);
+    ctx.fillStyle=colors.muted;ctx.globalAlpha=.34;ctx.fillRect(0,0,width,height);ctx.globalAlpha=1;
+    // Soft patches mark where food grows; their light changes with the slider.
+    for(const spot of spots) {
+      ctx.save();ctx.translate(spot.x*width,spot.y*height);ctx.scale(1,.72);
+      for(let r=90;r>15;r-=15) {ctx.beginPath();ctx.arc(0,0,r,0,Math.PI*2);ctx.fillStyle=colors.food;ctx.globalAlpha=.008+settings.light*.00015;ctx.fill();}
+      ctx.restore();
+    }
+    ctx.globalAlpha=.15;ctx.fillStyle=colors.line;
+    for(let x=18;x<width;x+=28)for(let y=18;y<height;y+=28){ctx.beginPath();ctx.arc(x,y,.7,0,Math.PI*2);ctx.fill();}
+    ctx.globalAlpha=1;
+    for(const f of food) {ctx.beginPath();ctx.arc(f.x,f.y,f.size,0,Math.PI*2);ctx.fillStyle=colors.food;ctx.fill();}
+    for(const egg of eggs) {
+      ctx.strokeStyle=colors.swimmer;ctx.fillStyle=colors.swimmer;ctx.lineWidth=1;ctx.globalAlpha=.4;
+      ctx.beginPath();ctx.ellipse(egg.x,egg.y,3,4,0,0,Math.PI*2);ctx.stroke();
+      if(egg.incubation>0){ctx.globalAlpha=.7;ctx.beginPath();ctx.arc(egg.x,egg.y,1+Math.min(egg.incubation/6,1),0,Math.PI*2);ctx.fill();}
+    }
+    for(const r of ripples) {
+      ctx.globalAlpha=(1-r.age/1.4)*.45;ctx.strokeStyle=r.kind==='hatch'||r.kind==='fade'?colors.swimmer:colors.food;ctx.lineWidth=1;
+      ctx.beginPath();ctx.arc(r.x,r.y,3+r.age*(r.kind==='drop'?28:12),0,Math.PI*2);ctx.stroke();
+    }
+    ctx.globalAlpha=1;
+    for(const a of swimmers) {
+      ctx.save();ctx.translate(a.x,a.y);ctx.rotate(Math.atan2(a.vy,a.vx));
+      const bodyScale=.55+.45*Math.min(a.age/12,1);ctx.scale(bodyScale,bodyScale);
+      ctx.strokeStyle=colors.swimmer;ctx.lineWidth=1.2;ctx.globalAlpha=.3;
+      ctx.beginPath();ctx.moveTo(-4,0);ctx.quadraticCurveTo(-9,Math.sin(time*11+a.phase)*3,-14,Math.sin(time*9+a.phase)*3);ctx.stroke();
+      ctx.globalAlpha=(.5+.5*a.energy)*(1-a.starving/16);ctx.fillStyle=colors.swimmer;
+      ctx.beginPath();ctx.moveTo(6,0);ctx.bezierCurveTo(2,-4,-5,-3,-5,0);ctx.bezierCurveTo(-5,3,2,4,6,0);ctx.fill();
+      ctx.fillStyle=colors.bg;ctx.beginPath();ctx.arc(2.4,-.8,1,0,Math.PI*2);ctx.fill();ctx.restore();
+    }
+    for(const h of hunters) {
+      ctx.save();ctx.translate(h.x,h.y);ctx.rotate(Math.atan2(h.vy,h.vx));
+      ctx.fillStyle=colors.hunter;ctx.globalAlpha=.08;
+      ctx.beginPath();ctx.arc(0,0,22,0,Math.PI*2);ctx.fill();ctx.globalAlpha=.9;
+      ctx.beginPath();ctx.moveTo(11,0);ctx.lineTo(-1,-7);ctx.lineTo(-9,0);ctx.lineTo(-1,7);ctx.closePath();ctx.fill();
+      ctx.fillStyle=colors.bg;ctx.beginPath();ctx.arc(4,0,1.4,0,Math.PI*2);ctx.fill();ctx.restore();
+    }
+    ctx.globalAlpha=1;
+    if(Math.floor(time)!==lastStat) {
+      lastStat=Math.floor(time);
+      stat.textContent=swimmers.length+' swimmers · '+eggs.length+' eggs · '+births+' hatched';
+      if(time-lastAnnounced>=20) {
+        lastAnnounced=time;
+        note.textContent=swimmers.length===0?'Dormant eggs remain. Add food to hatch them.':swimmers.length<15?'A small population; eggs can wait for food.':births>0?'Well-fed adults lay eggs; hatchlings grow.':'Hungry swimmers fade and leave dormant eggs.';
+      }
+    }
+  }
+  function frame(now) {
+    const dt=last?Math.min((now-last)/1000,.1):0;last=now;
+    if(!paused && !document.hidden) {
+      accumulator+=dt;
+      while(accumulator>=1/60) {step(1/60);accumulator-=1/60;}
+      draw();
+    }
+    requestAnimationFrame(frame);
+  }
+  for(let i=0;i<54;i++) {
+    swimmers.push(creature(random(25,width-25),random(25,height-25)));
+  }
+  for(let i=0;i<6;i++)eggs.push({x:width*(.15+i*.14),y:height*.83,incubation:0});
+  for(let i=0;i<2;i++) hunters.push({x:width*(i?.8:.2),y:height*.5,vx:i?-15:15,vy:10,phase:i*3});
+  for(let i=0;i<100;i++) plant();
+  for(const key of ['food','light','temp']) {
+    const input=root.querySelector('#pond-'+key);
+    input.addEventListener('input',()=>{
+      settings[key]=Number(input.value);updateControls();draw();
+      note.textContent=key==='light'?'Light changes sight distance and food growth.':key==='temp'?'Warm water increases speed and hunger.':'Food grows around the three patches.';
+    });
+    input.addEventListener('change',save);
+  }
+  root.querySelector('[data-feed]').addEventListener('click',()=>{
+    const waiting=swimmers.length<12 && eggs.length?eggs[Math.floor(Math.random()*eggs.length)]:null;
+    const x=waiting?waiting.x:random(width*.25,width*.75),y=waiting?waiting.y:random(height*.25,height*.75);
+    seedFood(x,y,30);ripples.push({x,y,age:0,kind:'drop'});
+    note.textContent=food.length>=240?'Food is plentiful.':'Food dropped. Nearby swimmers can find it.';draw();
+  });
+  pauseButton.addEventListener('click',()=>{paused=!paused;accumulator=0;updateControls();note.textContent=paused?'Pond paused.':'Find food · stay together · avoid danger';save();});
+  reduced.addEventListener('change',e=>{if(e.matches){paused=true;updateControls();}});
+  window.addEventListener('openai:set_globals',e=>{if(e.detail?.globals?.widgetState)applySaved(e.detail.globals.widgetState);});
+  document.addEventListener('visibilitychange',()=>{last=0;accumulator=0;});
+  new ResizeObserver(resize).observe(canvas);
+  const themeObserver=new MutationObserver(palette);
+  themeObserver.observe(document.documentElement,{attributes:true,attributeFilter:['class','style','data-theme']});
+  window.matchMedia('(prefers-color-scheme: dark)').addEventListener('change',palette);
+  palette();resize();updateControls();applySaved(window.openai?.widgetState);
+  if(reduced.matches && paused) note.textContent='Paused for reduced motion. Play when ready.';
+  requestAnimationFrame(frame);
+})();
+</script>
